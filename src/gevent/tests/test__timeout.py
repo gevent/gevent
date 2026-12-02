@@ -135,6 +135,44 @@ class Test(greentest.TestCase):
         self.assertFalse(timeout.pending, timeout)
         timeout.close()
 
+    def test_restart_uses_full_delay(self):
+        timeout = gevent.Timeout(0.25, ref=False, priority=-1)
+        loop = timeout.timer.loop
+        priority = timeout.timer.priority
+        try:
+            timeout.start()
+            gevent.sleep(0.125)
+            timeout.cancel()
+
+            timeout.start()
+            self.assertIs(timeout.timer.loop, loop)
+            self.assertFalse(timeout.timer.ref)
+            self.assertEqual(timeout.timer.priority, priority)
+            gevent.sleep(0.175)
+            self.assertTrue(timeout.pending)
+            with self.assertRaises(gevent.Timeout) as caught:
+                gevent.sleep(0.5)
+            self.assertIs(caught.exception, timeout)
+        finally:
+            timeout.close()
+
+    def test_restart_after_expiration_uses_full_delay(self):
+        timeout = gevent.Timeout(0.1)
+        try:
+            timeout.start()
+            with self.assertRaises(gevent.Timeout) as caught:
+                gevent.sleep(0.5)
+            self.assertIs(caught.exception, timeout)
+
+            timeout.start()
+            gevent.sleep(0.05)
+            self.assertTrue(timeout.pending)
+            with self.assertRaises(gevent.Timeout) as caught:
+                gevent.sleep(0.5)
+            self.assertIs(caught.exception, timeout)
+        finally:
+            timeout.close()
+
     @greentest.ignores_leakcheck
     def test_with_timeout(self):
         with self.assertRaises(gevent.Timeout):

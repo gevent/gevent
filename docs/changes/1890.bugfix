@@ -1,0 +1,4 @@
+Restarting a :class:`gevent.Timeout` after cancellation or expiration now
+schedules its full duration with libev, matching the behaviour of libuv.
+Previously, the stopped timer's remaining duration was reused, potentially
+raising the timeout too early.

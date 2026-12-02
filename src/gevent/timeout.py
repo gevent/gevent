@@ -210,6 +210,7 @@ class Timeout(BaseException):
         self.seconds = seconds
         self.exception = exception
         self._one_shot = _one_shot
+        self._timer_started = False
         if seconds is None:
             # Avoid going through the timer codepath if no timeout is
             # desired; this avoids some CFFI interactions on PyPy that can lead to a
@@ -225,7 +226,7 @@ class Timeout(BaseException):
             self.timer = get_hub().loop.timer(seconds or 0.0, ref=ref, priority=priority)
 
     def start(self):
-        """Schedule the timeout."""
+        """Schedule the timeout for its full duration, including on restart."""
         if self.pending:
             raise AssertionError('%r is already started; to restart it, cancel it first' % self)
 
@@ -233,6 +234,13 @@ class Timeout(BaseException):
             # "fake" timeout (never expires)
             return
 
+        previous = self.timer
+        if self._timer_started and previous is not _FakeTimer:
+            # libev preserves the remaining duration when a timer is stopped.
+            # Starting a Timeout again should schedule the full duration.
+            self.timer = previous.loop.timer(
+                self.seconds or 0.0, ref=previous.ref, priority=previous.priority)
+            previous.close()
         if self.exception is None or self.exception is False or isinstance(self.exception, string_types):
             # timeout that raises self
             throws = self
@@ -243,6 +251,7 @@ class Timeout(BaseException):
         # Make sure the timer updates the current time so that we don't
         # expire prematurely.
         self.timer.start(self._on_expiration, getcurrent(), throws, update=True)
+        self._timer_started = True
 
     def _on_expiration(self, prev_greenlet, ex):
         # Hook for subclasses.
