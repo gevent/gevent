@@ -142,16 +142,19 @@ class Waiter(object):
 
     def get(self):
         """If a value/an exception is stored, return/raise it. Otherwise until switch() or throw() is called."""
+        if self._exception is _NONE and self.greenlet is not None:
+            raise ConcurrentObjectUseError('This Waiter is already used by %r' % (self.greenlet, ))
+        # Binding the hub method may allocate and run a yielding finalizer.
+        # Do this before exposing our greenlet, then check for an early result.
+        hub_switch = getattr(self.hub, 'switch') if self._exception is _NONE else None
         if self._exception is not _NONE:
             if self._exception is None:
                 return self.value
             getcurrent().throw(*self._exception) # pylint:disable=undefined-variable
         else:
-            if self.greenlet is not None:
-                raise ConcurrentObjectUseError('This Waiter is already used by %r' % (self.greenlet, ))
             self.greenlet = getcurrent() # pylint:disable=undefined-variable
             try:
-                return self.hub.switch()
+                return hub_switch()
             finally:
                 self.greenlet = None
 

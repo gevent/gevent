@@ -19,6 +19,7 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 # THE SOFTWARE.
 
+import gc
 import re
 import time
 import unittest
@@ -29,6 +30,9 @@ import gevent.testing.timing
 import gevent
 from gevent import socket
 from gevent.hub import Waiter, get_hub
+from gevent.hub import Hub
+from gevent._hub_local import set_hub
+from gevent.exceptions import ConcurrentObjectUseError
 from gevent._compat import NativeStrIO
 from gevent._compat import get_this_psutil_process
 
@@ -103,6 +107,102 @@ class TestWaiterGet(gevent.testing.timing.AbstractGenericWaitTestCase):
 
 
 class TestWaiter(greentest.TestCase):
+
+    def _get_during_finalizer_collection(self, exception=None):
+        class CollectingHub(Hub):
+            armed = False
+            collected = False
+
+            def __getattribute__(self, name):
+                if name == 'switch' and super().__getattribute__('armed'):
+                    self.armed = False
+                    self.collected = True
+                    gc.collect()
+                return super().__getattribute__(name)
+
+        finalized = []
+
+        class Finalizer:
+            def __init__(self):
+                self.cycle = self
+
+            def __del__(self):
+                try:
+                    gevent.sleep(0)
+                except BaseException as error:
+                    finalized.append(error)
+                else:
+                    finalized.append(None)
+
+        original_hub = get_hub()
+        was_enabled = gc.isenabled()
+        hub = CollectingHub(loop=gevent.config.loop(default=False))
+        set_hub(hub)
+        worker = None
+        gc.disable()
+        value = object()
+
+        def wait():
+            Finalizer()
+            waiter = Waiter(hub)
+            if exception is None:
+                hub.loop.run_callback(waiter.switch, value)
+            else:
+                hub.loop.run_callback(waiter.throw, exception)
+            hub.armed = True
+            if exception is None:
+                self.assertIs(waiter.get(), value)
+            else:
+                with self.assertRaises(type(exception)) as raised:
+                    waiter.get()
+                self.assertIs(raised.exception, exception)
+            self.assertTrue(hub.collected)
+            self.assertEqual(finalized, [None])
+            self.assertIsNone(waiter.greenlet)
+
+        try:
+            worker = gevent.spawn(wait)
+            worker.get()
+            self.assertTrue(worker.successful())
+        finally:
+            if worker is not None and not worker.dead:
+                worker.kill()
+            hub.destroy(destroy_loop=True)
+            set_hub(original_hub)
+            if was_enabled:
+                gc.enable()
+
+    def test_get_collecting_finalizer_during_hub_method_lookup(self):
+        self._get_during_finalizer_collection()
+
+    def test_get_exception_during_hub_method_lookup(self):
+        self._get_during_finalizer_collection(ValueError('early waiter exception'))
+
+    def test_get_in_use_rejects_before_hub_lookup(self):
+        class LookupHub(Hub):
+            reject_lookup = False
+
+            def __getattribute__(self, name):
+                if name == 'switch' and super().__getattribute__('reject_lookup'):
+                    raise AssertionError('hub lookup while waiter is in use')
+                return super().__getattribute__(name)
+
+        original_hub = get_hub()
+        hub = LookupHub(loop=gevent.config.loop(default=False))
+        set_hub(hub)
+        waiter = Waiter(hub)
+        worker = gevent.spawn(waiter.get)
+        try:
+            gevent.sleep(0)
+            self.assertIs(waiter.greenlet, worker)
+            hub.reject_lookup = True
+            with self.assertRaises(ConcurrentObjectUseError):
+                waiter.get()
+        finally:
+            hub.reject_lookup = False
+            worker.kill()
+            hub.destroy(destroy_loop=True)
+            set_hub(original_hub)
 
     def test(self):
         waiter = Waiter()
