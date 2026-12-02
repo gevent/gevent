@@ -1,0 +1,4 @@
+Avoid losing a waiter wakeup if binding the hub switch method triggers
+garbage collection and a finalizer yields. Resolve the bound method before
+registering the waiting greenlet, and check any value or exception delivered
+during that lookup.
