@@ -1,5 +1,8 @@
+import gc
+
 import gevent.testing as greentest
 import gevent
+import gevent.timeout
 from gevent.hub import get_hub
 
 
@@ -144,6 +147,85 @@ class Test(greentest.TestCase):
         self.assertIs(r, X)
         r = gevent.with_timeout(SHOULD_NOT_EXPIRE, gevent.sleep, SHOULD_EXPIRE, timeout_value=X)
         self.assertIsNone(r)
+
+
+class TestNativeTimerLifetime(greentest.TestCase):
+    # A Timeout owns a native timer only while it is scheduled. Under
+    # libuv, a timer that is deallocated without being closed corrupts
+    # the loop, and timeouts are routinely dropped without close().
+    # https://github.com/gevent/gevent/issues/1805
+
+    def assertNoTimer(self, timeout):
+        self.assertFalse(timeout.pending)
+        self.assertIs(timeout.timer, gevent.timeout._FakeTimer)
+
+    def test_timer_only_while_scheduled(self):
+        timeout = gevent.Timeout(SHOULD_EXPIRE)
+        self.assertNoTimer(timeout)
+
+        timeout.start()
+        self.assertTrue(timeout.pending)
+        timeout.cancel()
+        self.assertNoTimer(timeout)
+
+        timeout.start()
+        with self.assertRaises(gevent.Timeout) as exc:
+            get_hub().switch()
+        self.assertIs(exc.exception, timeout)
+        self.assertNoTimer(timeout)
+
+        timeout.close()
+        with self.assertRaises(AssertionError):
+            timeout.start()
+        self.assertNoTimer(timeout)
+
+    def test_one_shot_cancel_closes(self):
+        # pylint:disable-next=protected-access
+        timeout = gevent.Timeout._start_new_or_dummy(SHOULD_NOT_EXPIRE)
+        timeout.cancel()
+        self.assertNoTimer(timeout)
+        with self.assertRaises(AssertionError):
+            timeout.start()
+
+    def test_seconds_checked_on_creation(self):
+        for seconds in 'abc', b'1', [1], object():
+            with self.assertRaises(TypeError):
+                gevent.Timeout(seconds)
+        from decimal import Decimal
+        from fractions import Fraction
+        for seconds in 1, 0.5, True, Decimal('0.5'), Fraction(1, 2), -1:
+            self.assertEqual(seconds, gevent.Timeout(seconds).seconds)
+
+
+@greentest.skipUnless(greentest.LIBUV, "Counts the handles of the libuv loop")
+class TestLibuvHandles(greentest.TestCase):
+
+    def _count_handles(self):
+        # Closing a handle completes on the next iteration of the loop.
+        gevent.sleep(0.001)
+        gc.collect()
+        gevent.sleep(0.001)
+        return len(get_hub().loop.debug())
+
+    def test_dropped_timeouts_leave_no_handles(self):
+        before = self._count_handles()
+        # Few enough to stay well within the time allowed for a test
+        # where timers are coarse; every leaked timer is a handle.
+        for _ in range(20):
+            gevent.Timeout(SHOULD_NOT_EXPIRE)
+
+            timeout = gevent.Timeout(SHOULD_NOT_EXPIRE)
+            timeout.start()
+            timeout.cancel()
+
+            timeout = gevent.Timeout(0.001)
+            timeout.start()
+            try:
+                get_hub().switch()
+            except gevent.Timeout:
+                pass
+            del timeout
+        self.assertEqual(before, self._count_handles())
 
 
 if __name__ == '__main__':

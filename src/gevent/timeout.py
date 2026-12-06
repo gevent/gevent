@@ -15,6 +15,8 @@ module add timeouts to arbitrary code.
 """
 from __future__ import absolute_import, print_function, division
 
+from math import isnan
+
 from gevent._compat import string_types
 from gevent._util import _NONE
 
@@ -69,6 +71,14 @@ class _FakeTimer(object):
 _FakeTimer = _FakeTimer()
 
 
+def _check_seconds(seconds):
+    # Raise TypeError now for a value the native timer would reject
+    # once the timeout is started. ``isnan`` is used for its
+    # conversion to a C double, not for its result; NaN and falsy
+    # values (treated as 0) are accepted, as before.
+    isnan(seconds or 0.0)
+
+
 class Timeout(BaseException):
     """
     Timeout(seconds=None, exception=None, ref=True, priority=-1)
@@ -85,14 +95,15 @@ class Timeout(BaseException):
 
     .. warning::
 
-        You must **always** call `close` on a ``Timeout`` object you have created,
+        You must **always** call `close` on a ``Timeout`` object you have started,
         whether or not the code that the timeout was protecting finishes
         executing before the timeout elapses (whether or not the
         ``Timeout`` exception is raised)  This ``try/finally``
         construct or a ``with`` statement is a good pattern. (If
         the timeout object will be started again, use `cancel` instead
-        of `close`; this is rare. You must still `close` it when you are
-        done.)
+        of `close`; this is rare.) A timeout that is still scheduled
+        when you are done raises its exception later, in code that
+        does not expect it.
 
     When *exception* is omitted or ``None``, the ``Timeout`` instance
     itself is raised::
@@ -199,6 +210,20 @@ class Timeout(BaseException):
           Timeouts are not absolutely ordered and support no other comparisons; this
           is purely for convenience and may be removed or altered in the future.
 
+    .. versionchanged:: NEXT
+
+        The native timer is created by :meth:`start` and released when the
+        timeout expires or is cancelled or closed, instead of being created
+        with the object and kept until :meth:`close`. Creating a timeout
+        without starting it, or dropping one that has expired or was
+        cancelled without closing it, no longer leaks the timer; under
+        libuv this corrupted memory. As a consequence, the ``timer``
+        attribute refers to a native timer only while the timeout is
+        scheduled, and a subclass's ``_on_expiration`` runs after the
+        timer has been released. The timer belongs to the hub of the
+        thread that calls :meth:`start`, and creating a timeout no
+        longer creates a hub.
+
     """
 
     # We inherit a __dict__ from BaseException, so __slots__ actually
@@ -207,31 +232,52 @@ class Timeout(BaseException):
     def __init__(self, seconds=None, exception=None, ref=True, priority=-1,
                  _one_shot=False):
         BaseException.__init__(self)
+        if seconds is not None:
+            _check_seconds(seconds)
         self.seconds = seconds
         self.exception = exception
         self._one_shot = _one_shot
-        if seconds is None:
-            # Avoid going through the timer codepath if no timeout is
-            # desired; this avoids some CFFI interactions on PyPy that can lead to a
-            # RuntimeError if this implementation is used during an `import` statement. See
-            # https://bitbucket.org/pypy/pypy/issues/2089/crash-in-pypy-260-linux64-with-gevent-11b1
-            # and https://github.com/gevent/gevent/issues/618.
-            # Plus, in general, it should be more efficient
-
-            self.timer = _FakeTimer
-        else:
-            # XXX: A timer <= 0 could cause libuv to block the loop; we catch
-            # that case in libuv/loop.py
-            self.timer = get_hub().loop.timer(seconds or 0.0, ref=ref, priority=priority)
+        self._ref = ref
+        self._priority = priority
+        self._closed = False
+        # The native timer exists only while the timeout is scheduled:
+        # it is created by ``start`` and released as soon as the
+        # timeout expires or is cancelled or closed. An object that
+        # owns a native timer has to close it before it is deallocated;
+        # the event loop keeps pointing to its memory otherwise
+        # (under libuv, the next timer to be created then writes into
+        # freed memory). A ``Timeout`` is an exception as well, and
+        # those are created, raised and dropped without ever being
+        # started or closed. See https://github.com/gevent/gevent/issues/1805
+        #
+        # Creating no timer here also keeps a timeout that never
+        # expires (``seconds`` is None) away from CFFI, which on PyPy
+        # can lead to a RuntimeError if this implementation is used
+        # during an `import` statement. See
+        # https://bitbucket.org/pypy/pypy/issues/2089/crash-in-pypy-260-linux64-with-gevent-11b1
+        # and https://github.com/gevent/gevent/issues/618.
+        self.timer = _FakeTimer
 
     def start(self):
         """Schedule the timeout."""
-        if self.pending:
-            raise AssertionError('%r is already started; to restart it, cancel it first' % self)
+        timer = self.timer
+        if timer is not _FakeTimer:
+            if timer.pending or timer.active:
+                raise AssertionError('%r is already started; to restart it, cancel it first' % self)
+            # The timer has expired, but its callback has not run yet:
+            # libuv stops a timer when it expires, while our callback
+            # is queued to run later in that iteration of the loop. If
+            # we simply replaced the timer, nothing would close it.
+            # Closing it also drops the queued callback, so the
+            # restarted timeout does not expire at once.
+            self._release_timer()
 
         if self.seconds is None:
             # "fake" timeout (never expires)
             return
+
+        if self._closed:
+            raise AssertionError('%r is closed; it cannot be started again' % self)
 
         if self.exception is None or self.exception is False or isinstance(self.exception, string_types):
             # timeout that raises self
@@ -240,13 +286,35 @@ class Timeout(BaseException):
             # regular timeout with user-provided exception
             throws = self.exception
 
-        # Make sure the timer updates the current time so that we don't
-        # expire prematurely.
-        self.timer.start(self._on_expiration, getcurrent(), throws, update=True)
+        # XXX: A timer <= 0 could cause libuv to block the loop; we catch
+        # that case in libuv/loop.py
+        self.timer = get_hub().loop.timer(self.seconds or 0.0,
+                                          ref=self._ref, priority=self._priority)
+        try:
+            # Make sure the timer updates the current time so that we don't
+            # expire prematurely.
+            self.timer.start(self._timer_expired, getcurrent(), throws, update=True)
+        except: # pylint:disable=bare-except
+            # Do not keep a timer that is open but was never scheduled.
+            self._release_timer()
+            raise
+
+    def _timer_expired(self, prev_greenlet, ex):
+        # The timer has done its job. Release it before switching away:
+        # the greenlet we throw into commonly drops this object without
+        # closing it.
+        self._release_timer()
+        self._on_expiration(prev_greenlet, ex)
 
     def _on_expiration(self, prev_greenlet, ex):
         # Hook for subclasses.
         prev_greenlet.throw(ex)
+
+    def _release_timer(self):
+        timer = self.timer
+        self.timer = _FakeTimer
+        timer.stop()
+        timer.close()
 
     @classmethod
     def start_new(cls, timeout=None, exception=None, ref=True, _one_shot=False):
@@ -302,19 +370,25 @@ class Timeout(BaseException):
         The timeout object can be :meth:`started <start>` again. If
         you will not start the timeout again, you should use
         :meth:`close` instead.
+
+        .. versionchanged:: NEXT
+           Cancelling releases the native timer; starting the timeout
+           again creates a new one. Previously, a timeout that was
+           cancelled but never closed kept its timer, which under libuv
+           corrupted memory once the object was deallocated.
         """
-        self.timer.stop()
         if self._one_shot:
             self.close()
+        else:
+            self._release_timer()
 
     def close(self):
         """
         Close the timeout and free resources. The timer cannot be started again
         after this method has been used.
         """
-        self.timer.stop()
-        self.timer.close()
-        self.timer = _FakeTimer
+        self._release_timer()
+        self._closed = True
 
     def __repr__(self):
         classname = type(self).__name__
