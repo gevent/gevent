@@ -1,6 +1,9 @@
 # Tests for gevent.selectors in its native form, without
 # monkey-patching.
 
+import errno
+import os
+
 import gevent
 from gevent import socket
 from gevent import selectors
@@ -164,6 +167,49 @@ class TestPossibleCrashes(greentest.TestCase):
         sel = selectors.GeventSelector()
         with self.assertRaisesRegex(ValueError, 'Invalid file'):
             sel.register(sock, selectors.EVENT_READ)
+
+    def _check_closed_while_registered(self, close, register_fileno=False, select_first=False):
+        # Starting the watcher of a registered object whose descriptor
+        # was closed made the event loop abort the process: libev
+        # asserts in epoll_modify/poll_poll, libuv calls abort() in
+        # uv__io_poll. See https://github.com/gevent/gevent/issues/2228
+        sock, peer = socket.socketpair()
+        self.addCleanup(peer.close)
+        self.addCleanup(self._close_invalid_sock, sock)
+        live, live_peer = socket.socketpair()
+        self.addCleanup(live.close)
+        self.addCleanup(live_peer.close)
+
+        sel = selectors.GeventSelector()
+        self.addCleanup(sel.close)
+        fileobj = sock.fileno() if register_fileno else sock
+        sel.register(fileobj, selectors.EVENT_READ)
+        sel.register(live, selectors.EVENT_READ)
+        if select_first:
+            peer.send(b'x')
+            self.assertEqual(1, len(sel.select(timeout=timing.LARGE_TICK)))
+        close(sock)
+
+        with self.assertRaises(OSError) as exc:
+            sel.select(timeout=timing.SMALLEST_RELIABLE_DELAY)
+        self.assertEqual(errno.EBADF, exc.exception.errno)
+        # Once the closed one is unregistered, the others still work.
+        sel.unregister(fileobj)
+        live_peer.send(b'x')
+        ready = sel.select(timeout=timing.LARGE_TICK)
+        self.assertEqual([live], [key.fileobj for key, _ in ready])
+
+    def test_closing_object_before_selecting(self):
+        self._check_closed_while_registered(socket.socket.close)
+
+    def test_closing_object_before_selecting_again(self):
+        self._check_closed_while_registered(socket.socket.close, select_first=True)
+
+    def test_closing_registered_fileno_before_selecting(self):
+        self._check_closed_while_registered(socket.socket.close, register_fileno=True)
+
+    def test_closing_fd_behind_object_before_selecting(self):
+        self._check_closed_while_registered(lambda sock: os.close(sock.fileno()))
 
 
 

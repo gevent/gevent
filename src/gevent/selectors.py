@@ -14,6 +14,7 @@ from __future__ import absolute_import
 from __future__ import division
 from __future__ import print_function
 
+import errno
 from collections import defaultdict
 
 try:
@@ -31,6 +32,7 @@ from gevent._util import copy_globals
 from gevent._util import Lazy
 
 from gevent.event import Event
+from gevent.os import _check_fd_valid
 from gevent.select import _EV_READ
 from gevent.select import _EV_WRITE
 
@@ -138,6 +140,31 @@ class GeventSelector(_BaseSelectorImpl):
 
         self._ready.set()
 
+    @staticmethod
+    def _check_still_open(fd, fileobj):
+        """
+        Raise ``OSError(EBADF)`` if the registered *fileobj* no longer
+        refers to the open descriptor *fd*.
+
+        A file object is asked first: a closed socket reports ``-1``
+        and a closed file raises, even if the number has already been
+        reused for something else. The kernel is asked in addition,
+        for a bare integer and for a descriptor that was closed behind
+        the back of its object.
+        """
+        if not isinstance(fileobj, int):
+            try:
+                is_own = fileobj.fileno() == fd
+            except (OSError, ValueError):
+                is_own = False
+            if not is_own:
+                raise OSError(
+                    errno.EBADF,
+                    'The object registered for file descriptor %d was closed '
+                    'or no longer uses it' % fd
+                )
+        _check_fd_valid(fd)
+
     @Lazy
     def hub(self): # pylint:disable=method-hidden
         return get_hub()
@@ -204,6 +231,14 @@ class GeventSelector(_BaseSelectorImpl):
         Note that, like the built-in selectors, this will block
         indefinitely if no timeout is given and no files have been
         registered.
+
+        :raises OSError: With ``EBADF`` if a registered file object
+           or descriptor was closed without being unregistered first.
+           (On Windows, only closed file objects are detected.)
+
+        .. versionchanged:: NEXT
+           Raise ``OSError(EBADF)`` in that case instead of
+           aborting the process.
         """
         # timeout > 0 : block seconds
         # timeout <= 0 : No blocking.
@@ -212,6 +247,16 @@ class GeventSelector(_BaseSelectorImpl):
         # Event.wait doesn't deal with negative values
         if timeout is not None and timeout < 0:
             timeout = 0
+
+        # Watchers are created by register(), when the descriptor is
+        # checked, but only started here. If the descriptor was closed
+        # in between, starting its watcher makes the event loop abort
+        # the process (libev asserts on EBADF from epoll_ctl, libuv
+        # calls abort()). Check all of them before starting any.
+        # See https://github.com/gevent/gevent/issues/2228
+        fd_to_key = self._fd_to_key
+        for fd in self._inactive_watchers:
+            self._check_still_open(fd, fd_to_key[fd].fileobj)
 
         # Start any watchers that need started. Note that they may
         # not actually get a chance to do anything yet if we already had
