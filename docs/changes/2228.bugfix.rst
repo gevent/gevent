@@ -1,0 +1,5 @@
+Make ``gevent.selectors.GeventSelector.select()`` raise
+``OSError(EBADF)`` when a registered file object or descriptor was
+closed without being unregistered, instead of aborting the process from
+inside the event loop. This happened, for example, with the synchronous
+API of ``websockets``.
