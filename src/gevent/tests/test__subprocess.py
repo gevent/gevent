@@ -566,5 +566,26 @@ class RunFuncTestCase(greentest.TestCase):
                 subprocess.run('sleep 3', shell=True, timeout=0.1,
                                capture_output=True)  # New session unspecified.
 
+    def test_failed_launch_does_not_double_close_devnull(self):
+        # Regression test for https://github.com/gevent/gevent/issues/2217:
+        # On Windows, failing CreateProcess with DEVNULL must not close
+        # self._devnull twice (once in _execute_child and again in __init__).
+        closed_fds = []
+        orig_os_close = subprocess.os_close
+
+        def tracking_close(fd):
+            closed_fds.append(fd)
+            return orig_os_close(fd)
+
+        with mock.patch.object(subprocess, 'os_close', side_effect=tracking_close):
+            with self.assertRaises(OSError):
+                subprocess.Popen(
+                    ["no-such-gevent-test-program-2217"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                )
+
+        self.assertEqual(len(closed_fds), len(set(closed_fds)), closed_fds)
+
 if __name__ == '__main__':
     greentest.main()

@@ -1332,6 +1332,7 @@ class Popen(object):
                 _close(errwrite)
                 if hasattr(self, '_devnull'):
                     os_close(self._devnull)
+                self._closed_child_pipe_fds = True
 
             # Retain the process handle, but close the thread handle
             self._child_created = True
