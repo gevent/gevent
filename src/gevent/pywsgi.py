@@ -302,6 +302,9 @@ class Input(object):
             i = 0
             while i < MAX_REQUEST_LINE:
                 char = rfile.read(1)
+                if not char:
+                    self._chunked_input_error = True
+                    raise _InvalidClientInput("EOF before chunk end reached")
                 if char == b'\r':
                     break
                 i += 1
@@ -315,7 +318,11 @@ class Input(object):
             # We either got here from the main loop or from the
             # end of an extension
             self.__read_chunk_size_crlf(rfile, newline_only=True)
-            result = int(buf.getvalue(), 16)
+            raw_size = buf.getvalue()
+            if not raw_size:
+                self._chunked_input_error = True
+                raise _InvalidClientInput("Empty chunk-size")
+            result = int(raw_size, 16)
             if result == 0:
                 # The only time a chunk size of zero is allowed is the final
                 # chunk. It is either followed by another \r\n, or some trailers
@@ -361,6 +368,7 @@ class Input(object):
                 # Unless : was the first character...
                 seen_field_name = True
             if not seen_field_name and char not in _ALLOWED_TOKEN_CHARS:
+                self._chunked_input_error = True
                 raise _InvalidClientInput('Invalid token character: %r' % (char,))
             i += 1
         else:
