@@ -273,7 +273,8 @@ class Timeout(BaseException):
             self._release_timer()
 
         if self.seconds is None:
-            # "fake" timeout (never expires)
+            # "fake" timeout (never expires). It has nothing to start,
+            # whether or not it was closed; this is unchanged.
             return
 
         if self._closed:
