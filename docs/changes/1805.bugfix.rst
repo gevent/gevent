@@ -1,0 +1,6 @@
+Fix a use-after-free under libuv when a ``gevent.Timeout`` was
+deallocated without being closed, for example after ``raise
+gevent.Timeout(1)`` or after ``cancel()``. The native timer is now
+created by ``start()``, on the hub of the calling thread, and released when the timeout expires or is
+cancelled or closed, so the ``timer`` attribute refers to a native
+timer only while the timeout is scheduled.
