@@ -152,14 +152,16 @@ class StreamServer(BaseServer):
         # so that we get consistent behaviour.
         while hasattr(self.socket, '_sock'):
             if fresh:
-                if hasattr(self.socket, '_drop_events'):
-                    # Discard event listeners. This socket object is not shared,
+                if hasattr(self.socket, '_drop_events_and_close'):
+                    # Discard event listeners without closing the underlying
+                    # file descriptor. This socket object is not shared,
                     # so we don't need them anywhere else.
                     # This matters somewhat for libuv, where we have to multiplex
-                    # listeners, and we're about to create a new listener.
-                    # If we don't do this, on Windows libuv tends to miss incoming
-                    # connects and our _do_read callback doesn't get called.
-                    self.socket._drop_events()
+                    # listeners, and we're about to unwrap the socket and keep
+                    # using its file descriptor. If we don't do this, on Windows
+                    # libuv tends to miss incoming connects and our _do_read
+                    # callback doesn't get called.
+                    self.socket._drop_events_and_close(closefd=False)
                 # XXX: Do we need to _drop() for PyPy?
 
             self.socket = self.socket._sock # pylint:disable=attribute-defined-outside-init

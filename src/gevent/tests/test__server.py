@@ -493,6 +493,24 @@ class TestNoneSpawn(TestCase):
         self.assert_error(AssertionError, 'Impossible to call blocking function in the event loop callback')
 
 
+class TestListenerWatchers(greentest.TestCase):
+    switch_expected = False
+
+    def test_listener_watchers_are_dropped_on_stop(self):
+        loop = gevent.get_hub().loop
+        if not hasattr(loop, '_io_watchers'):
+            self.skipTest('Only the libuv loop multiplexes watchers by file descriptor')
+        server = StreamServer(('127.0.0.1', 0), handle=lambda *_args: None)
+        server.start()
+        listener_fd = server.socket.fileno()
+        try:
+            self.assertIn(listener_fd, loop._io_watchers)
+        finally:
+            server.stop()
+        gevent.sleep(0)
+        self.assertNotIn(listener_fd, loop._io_watchers)
+
+
 class ExpectedError(Exception):
     pass
 
