@@ -1,0 +1,4 @@
+StreamServer now drops the event watchers of its listening socket when
+the socket is unwrapped. Previously a misspelled method name meant the
+watchers stayed registered on the loop, which could stop a later server
+that reused the file descriptor from accepting connections.
