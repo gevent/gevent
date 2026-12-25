@@ -177,6 +177,7 @@ if [ -d /gevent -a -d /opt/python ]; then
     # Start echoing commands (doing it earlier is too much)
     set -x
     for variant in /opt/python/cp{315,314,313,312,311,310}*; do
+        [ -d "$variant" ] || continue
         echo -e "$SEP"
         if [[ "$variant" == *t ]]; then
             echo "Skipping no-gil build. The GIL is required."
