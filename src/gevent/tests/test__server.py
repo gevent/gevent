@@ -367,8 +367,11 @@ class TestDefaultSpawn(TestCase):
         self.server = self.ServerSubClass((greentest.DEFAULT_BIND_ADDR, 0))
         self.assertConnectionRefused()
         self.assertFalse(self.server.started)
+        self.assertEqual(self.server.server_port, 0)
         self.server.start()
         self.assertTrue(self.server.started)
+        self.assertGreater(self.server.server_port, 0)
+        self.assertEqual(self.server.server_port, self.server.socket.getsockname()[1])
         self._test_serve_forever()
 
     @greentest.skipIf(greentest.EXPECT_POOR_TIMER_RESOLUTION, "Sometimes spuriously fails")

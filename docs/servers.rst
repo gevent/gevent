@@ -35,9 +35,19 @@ are in progress::
          a size of ``None``.
 
 
-The :meth:`BaseServer.serve_forever` method calls
-:meth:`BaseServer.start` and then waits until interrupted or until the
-server is stopped.
+The :meth:`BaseServer.serve_forever` method starts the server if needed
+and then waits until interrupted or until the server is stopped.
+
+To let the operating system choose an available port, pass port ``0``.
+Call :meth:`BaseServer.start` before reading :attr:`BaseServer.server_port`
+so the socket is bound. For example, given a WSGI callable ``application``::
+
+  from gevent.pywsgi import WSGIServer
+
+  server = WSGIServer(('127.0.0.1', 0), application)
+  server.start()
+  print('Listening on port', server.server_port, flush=True)
+  server.serve_forever()
 
 The :mod:`gevent.pywsgi` module contains an implementation of a :pep:`3333`
 :class:`WSGI server <gevent.pywsgi.WSGIServer>`. In addition,
