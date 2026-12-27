@@ -195,6 +195,25 @@ class TestSimpleQueue(SubscriptMixin, UsesOnlyOneItemMixin, TestCase):
         gevent.sleep(0.1)
         g.join()
 
+    def test_negative_timeout(self):
+        # CPython raises ValueError for a negative timeout whenever
+        # block is true, even if the operation could complete at
+        # once or would have to wait; block=False ignores it.
+        q = self._makeOne(1)
+        q.put(1)
+        with self.assertRaises(ValueError):
+            q.put(2, timeout=-1)
+        with self.assertRaises(ValueError):
+            q.get(timeout=-1)
+        with self.assertRaises(ValueError):
+            q.peek(timeout=-1)
+        # The failed calls above must not have consumed the item.
+        self.assertEqual(q.get(block=False, timeout=-1), 1)
+        with self.assertRaises(ValueError):
+            q.get(timeout=-1)
+        q.put(2, block=False, timeout=-1)
+        self.assertEqual(q.get(), 2)
+
     def test_peek_multi_greenlet(self):
         q = self._makeOne()
         g = gevent.spawn(q.peek)
@@ -445,6 +464,19 @@ class TestChannel(SubscriptMixin, UsesOnlyOneItemMixin, TestCase):
         gevent.spawn(channel.put, StopIteration)
         r = list(channel)
         self.assertEqual(r, [])
+
+
+    def test_negative_timeout(self):
+        channel = self._makeOne()
+        with self.assertRaises(ValueError):
+            channel.put(1, timeout=-1)
+        with self.assertRaises(ValueError):
+            channel.get(timeout=-1)
+        # block=False ignores the timeout, as CPython does.
+        with self.assertRaises(queue.Full):
+            channel.put(1, block=False, timeout=-1)
+        with self.assertRaises(queue.Empty):
+            channel.get(block=False, timeout=-1)
 
 
 class TestQueue(TestSimpleQueue):
