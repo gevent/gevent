@@ -312,7 +312,13 @@ class BaseServer(object):
 
     @property
     def server_port(self):
-        """Port that the server is bound to (an integer)."""
+        """
+        The port number as an integer, or ``None`` for a Unix domain socket.
+
+        If the server was created with port ``0``, this is ``0`` until
+        :meth:`start` binds the socket. It then reports the port
+        assigned by the operating system.
+        """
         if isinstance(self.address, tuple):
             return self.address[1]
 
