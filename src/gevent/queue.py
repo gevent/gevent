@@ -86,6 +86,13 @@ def _safe_remove(deq, item):
     except ValueError:
         pass
 
+def _check_timeout(block, timeout):
+    # CPython raises for a negative timeout whenever the caller
+    # asked to block, even if the operation could complete at once;
+    # with block=False the timeout is ignored.
+    if block and timeout is not None and timeout < 0:
+        raise ValueError("'timeout' must be a non-negative number")
+
 import gevent._waiter
 locals()['Waiter'] = gevent._waiter.Waiter
 locals()['getcurrent'] = __import__('greenlet').getcurrent
@@ -309,11 +316,9 @@ class SimpleQueue(object):
         """
         if self.is_shutdown:
             raise ShutDown
+        _check_timeout(block, timeout)
         if self._maxsize == -1 or self.qsize() < self._maxsize:
             # there's a free slot, put an item right away.
-            # For compatibility with CPython, verify that the timeout is non-negative.
-            if block and timeout is not None and timeout < 0:
-                raise ValueError("'timeout' must be a non-negative number")
             self._put(item)
             if self.getters:
                 self._schedule_unlock()
@@ -364,8 +369,7 @@ class SimpleQueue(object):
         if self.is_shutdown:
             raise ShutDown
 
-        if block and timeout is not None and timeout < 0:
-            raise ValueError("'timeout' must be a non-negative number")
+        _check_timeout(block, timeout)
         if self.hub is getcurrent(): # pylint:disable=undefined-variable
             # special case to make get_nowait() or peek_nowait() runnable in the mainloop greenlet
             # there are no items in the queue; try to fix the situation by unlocking putters
@@ -415,6 +419,7 @@ class SimpleQueue(object):
         (*timeout* is ignored in that case).
         """
         if self.qsize():
+            _check_timeout(block, timeout)
             if self.putters:
                 self._schedule_unlock()
             return self._get()
@@ -440,6 +445,7 @@ class SimpleQueue(object):
         (*timeout* is ignored in that case).
         """
         if self.qsize():
+            _check_timeout(block, timeout)
             # This doesn't schedule an unlock like get() does because we're not
             # actually making any space.
             return self._peek()
@@ -625,6 +631,7 @@ class UnboundQueue(Queue):
         self.putters = None # Will never be used.
 
     def put(self, item, block=True, timeout=None):
+        _check_timeout(block, timeout)
         self._put(item)
         if self.getters:
             self._schedule_unlock()
@@ -739,6 +746,7 @@ class Channel:
         return True
 
     def put(self, item, block=True, timeout=None):
+        _check_timeout(block, timeout)
         if self.hub is getcurrent(): # pylint:disable=undefined-variable
             if self.getters:
                 getter = self.getters.popleft()
@@ -769,6 +777,7 @@ class Channel:
         self.put(item, False)
 
     def get(self, block=True, timeout=None):
+        _check_timeout(block, timeout)
         if self.hub is getcurrent(): # pylint:disable=undefined-variable
             if self.putters:
                 item, putter = self.putters.popleft()
